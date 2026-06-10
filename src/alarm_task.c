@@ -1,6 +1,7 @@
 #include "alarm_task.h"
 
 volatile int requestedAlarmThreshold = 45;
+extern QueueHandle_t xFilteredTempQueue;
 
 static void vAlarmTask(void *pvParameters) {
   TempData_t tempData;
