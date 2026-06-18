@@ -9,9 +9,8 @@
 #define GRAPH_START_X 24
 #define TEMP_HISTORY_SIZE (DISPLAY_WIDTH - GRAPH_START_X - 5)  // Espacio disponible para graficar
 
-// Referencias externas
+// Referencias externas declaradas en filter_task.h
 extern QueueHandle_t xFilteredTempQueue;
-extern int currentN;
 
 // Estructura para el buffer circular que almacena temperaturas
 static struct {

@@ -2,18 +2,19 @@
  * Trabajo Práctico N°4: RTOS
  * Facultad de Ciencias Exactas, Físicas y Naturales
  * Universidad Nacional de Córdoba
- * 
+ *
  * Descripción:
- * Este programa implementa un sistema de tiempo real utilizando FreeRTOS.
- * El sistema consta de varias tareas que interactúan entre sí mediante colas.
- * 
+ * Este programa implementa un sistema de tiempo real utilizando FreeRTOS
+ * sobre ARM Cortex-M3 (Stellaris LM3S811 en QEMU).
+ *
  * Tareas:
- * - Sensor Task: Lee valores de un sensor de temperatura.
- * - Filter Task: Aplica un filtro pasa bajos a los valores de temperatura.
- * - Display Task: Muestra los valores filtrados en una pantalla.
- * - UART Command Task: Procesa comandos recibidos por UART.
- * - Top Task: Imprime información sobre el funcionamiento del sistema.
- * 
+ * - Sensor Task: Simula un sensor de temperatura a 10 Hz.
+ * - Filter Task: Aplica un filtro pasa bajos de ventana dinámica N.
+ * - Display Task: Grafica los valores filtrados en el display OLED.
+ * - UART Command Task: Procesa comandos N=X y T=X recibidos por UART.
+ * - Top Task: Imprime estadísticas periódicas de CPU, stack y heap libre.
+ * - Alarm Task: Monitorea umbral crítico de temperatura vía xQueuePeek.
+ *
  * Autor:
  * Ema Rodriguez
  */
@@ -36,36 +37,31 @@
 #include "top_task.h"
 #include "alarm_task.h"
 
-/*
- * Configure the welcome message
- */
 void vWelcomeMessage(void);
 
-/* Cola para enviar los valores generados por el sensor al filtro */
-QueueHandle_t xTemperatureQueue;  // Cola sensor -> filtro
-QueueHandle_t xFilteredTempQueue;
-SemaphoreHandle_t xUartMutex = NULL; // Cola filtro -> display
+/* Colas y mutex globales */
+QueueHandle_t xTemperatureQueue = NULL;   // Cola sensor -> filtro
+QueueHandle_t xFilteredTempQueue = NULL;  // Cola filtro -> display / alarma
+SemaphoreHandle_t xUartMutex = NULL;      // Mutex de exclusión mutua para UART0
 
 int main(void) {
-  /* Enviar mensaje de bienvenida por UART */
+  /* Mensaje de bienvenida por UART (previo al scheduler) */
   vWelcomeMessage();
 
-  /* Crear la cola del sensor al filtro pasa bajos */
+  /* Crear colas de comunicación IPC */
   xTemperatureQueue = xQueueCreate(10, sizeof(int));
-
-  /* Crear la cola del filtro al display */
   xFilteredTempQueue = xQueueCreate(10, sizeof(TempData_t));
 
-  /* Create the UART Mutex */
+  /* Crear mutex para acceso atómico a UART0 */
   xUartMutex = xSemaphoreCreateMutex();
 
-  /* Verificar que las colas se hayan creado correctamente */
-  if (xTemperatureQueue == NULL || xFilteredTempQueue == NULL) {
-    UARTSendError("Error al crear la cola del sensor");
-    while (1); // No podemos continuar
+  /* Verificar creación de recursos */
+  if (xTemperatureQueue == NULL || xFilteredTempQueue == NULL || xUartMutex == NULL) {
+    UARTSendRaw("[ERROR] Fallo al inicializar colas o mutex UART\r\n");
+    while (1);
   }
 
-  /* Start tasks */
+  /* Iniciar tareas del sistema */
   vStartSensorTask();
   vStartFilterTask();
   vStartDisplayTask();
@@ -73,22 +69,31 @@ int main(void) {
   vStartTopTask();
   vStartAlarmTask();
 
-  /* Start the scheduler. */
+  /* Iniciar el scheduler de FreeRTOS */
   vTaskStartScheduler();
 
-  /* Will only get here if there was insufficient heap to start the
-  scheduler. */
-  UARTSendError("Error al iniciar el scheduler"); // No deberiamos llegar aqui
+  /* Solo llega aquí si no hubo heap suficiente para la tarea IDLE */
+  UARTSendRaw("[ERROR] Memoria insuficiente al iniciar el scheduler\r\n");
+  while (1);
 
   return 0;
 }
 
+/* Hook invocado automáticamente por FreeRTOS ante desbordamiento de stack */
+void vApplicationStackOverflowHook(TaskHandle_t xTask, char *pcTaskName) {
+  (void)xTask;
+  taskDISABLE_INTERRUPTS();
+  UARTSendRaw("\r\n[FATAL] Stack overflow detectado en tarea: ");
+  UARTSendRaw(pcTaskName);
+  UARTSendRaw("\r\n");
+  for (;;);
+}
+
 void vWelcomeMessage(void) {
-  UARTSend("\r\n\r\nBienvenidos al Trabajo Práctico N°4: RTOS\r\n");
-  UARTSend("FCEFYN: SO2\r\n");
-  UARTSend("Integrantes:\r\n");
-  UARTSend("  - Ema Rodriguez\r\n");
-  UARTSend("Algunas instrucciones: \r\n");
-  UARTSend("  - Para cambiar la cantidad de muestras del filtro pasa bajos, ingrese N=X donde X es el nuevo valor\r\n");
-  UARTSend("  - Para cambiar el umbral de la alarma critica, ingrese T=X donde X es la nueva temperatura de umbral\r\n\r\n\r\n");
+  UARTSendRaw("\r\n\r\nBienvenidos al Trabajo Practico N°4: RTOS (FreeRTOS)\r\n");
+  UARTSendRaw("FCEFyN - UNC | Sistemas Operativos II\r\n");
+  UARTSendRaw("Autor: Ema Rodriguez\r\n");
+  UARTSendRaw("Comandos UART disponibles:\r\n");
+  UARTSendRaw("  - N=X : Cambia la ventana del filtro pasa bajos (1..100, default N=10)\r\n");
+  UARTSendRaw("  - T=X : Cambia el umbral de alarma critica en C (default T=45)\r\n\r\n");
 }

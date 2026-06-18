@@ -11,4 +11,4 @@ int _lseek(int file, int ptr, int dir) { return 0; }
 int _read(int file, char *ptr, int len) { return 0; }
 int _kill(int pid, int sig) { errno = EINVAL; return -1; }
 int _getpid(void) { return 1; }
-int _exit(int status) { while(1); return 0; }
+void _exit(int status) { (void)status; while(1); }

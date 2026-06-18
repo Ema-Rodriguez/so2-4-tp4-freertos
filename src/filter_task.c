@@ -1,106 +1,108 @@
 #include "filter_task.h"
 
-int* samples = NULL;  // Buffer dinámico
-int samplesCount = 0;  // Contador de muestras recibidas
-static int currentIndex = 0; // Indice del buffer dinámico
-int currentN = FILTER_N_DEFAULT; // Inicialmente, N es igual a FILTER_N_DEFAULT
-volatile int requestedN = FILTER_N_DEFAULT; // Lo mismo para requestedN
-SemaphoreHandle_t xNMutex;
+static int *samples = NULL;            // Buffer circular dinámico
+static int samplesCount = 0;           // Cantidad de muestras válidas en el buffer
+static int currentIndex = 0;           // Índice de inserción en el buffer circular
+volatile int currentN = FILTER_N_DEFAULT;
+volatile int requestedN = FILTER_N_DEFAULT;
 
-// Función para redimensionar el buffer
+// Redimensiona el buffer circular preservando las muestras más recientes (usa heap_4)
 static void resizeBuffer(int newSize) {
-  int* newBuffer = pvPortMalloc(newSize * sizeof(int));
-  if(newBuffer == NULL) {
-    UARTSendError("Error de memoria al redimensionar buffer");
+  if (newSize < 1 || newSize > FILTER_N_MAX) {
+    UARTSendError("Valor de N fuera de rango (1..100)");
+    requestedN = currentN;
     return;
   }
 
-  // Inicializar nuevo buffer
-  for(int i = 0; i < newSize; i++)
-    newBuffer[i] = 0;
+  int *newBuffer = pvPortMalloc(newSize * sizeof(int));
+  if (newBuffer == NULL) {
+    UARTSendError("Error de memoria al redimensionar buffer");
+    requestedN = currentN;
+    return;
+  }
 
-  // Copiar datos antiguos si existen
-  if(samples != NULL) {
-    // La cantidad de muestras a copiar puede ser menor si se reduce N
-    // o igual a currentN si se aumenta N
-    int copySize = currentN < newSize ? currentN : newSize;
-    
-    for(int i = 0; i < copySize; i++)
-      newBuffer[i] = samples[i];
-    
-    // Liberar memoria del buffer anterior
+  for (int i = 0; i < newSize; i++) {
+    newBuffer[i] = 0;
+  }
+
+  int keptSamples = 0;
+  if (samples != NULL) {
+    // Copiar las muestras más recientes en orden cronológico
+    keptSamples = samplesCount < newSize ? samplesCount : newSize;
+    int startIdx = (currentIndex - keptSamples + currentN) % currentN;
+
+    for (int i = 0; i < keptSamples; i++) {
+      newBuffer[i] = samples[(startIdx + i) % currentN];
+    }
+
+    // Liberar memoria del buffer anterior (efectivo gracias a heap_4)
     vPortFree(samples);
   }
 
   samples = newBuffer;
   currentN = newSize;
+  samplesCount = keptSamples;
+  currentIndex = keptSamples % newSize;
 }
 
 static void vFilterTask(void *pvParameters) {
+  (void)pvParameters;
   int newTemp, sum, average;
   TempData_t filteredData;
-  char str[10];
-  int samplesCount = 0;  // Contador de muestras recibidas
-  TickType_t startTime = xTaskGetTickCount();  // Tiempo inicial
+  TickType_t startTime = xTaskGetTickCount();
 
-  // Asignar memoria para el buffer e inicializar con ceros
+  // Asignar memoria inicial para el buffer circular
   samples = pvPortMalloc(FILTER_N_DEFAULT * sizeof(int));
-  if(samples == NULL) {
+  if (samples == NULL) {
     UARTSendError("Error de memoria al asignar buffer 'samples'");
-    return;
+    for (;;) {
+      vTaskDelay(portMAX_DELAY);
+    }
   }
 
-  for(int i = 0; i < FILTER_N_DEFAULT; i++)
+  for (int i = 0; i < FILTER_N_DEFAULT; i++) {
     samples[i] = 0;
+  }
 
-  for(;;) {
-    // Verificar si hay que cambiar N
-    if(requestedN != currentN) {
-      resizeBuffer(requestedN);
-      // Arrancamos el buffer desde el indice 0 y sin muestras
-      samplesCount = 0;
-      currentIndex = 0;
+  for (;;) {
+    // Verificar si se solicitó un cambio de N desde UARTCmd
+    int targetN = requestedN;
+    if (targetN != currentN) {
+      resizeBuffer(targetN);
     }
 
-    if(xQueueReceive(xTemperatureQueue, &newTemp, portMAX_DELAY) == pdPASS) {
-      // Actualizar buffer circular con el nuevo valor de temperatura obtenido de la cola
+    if (xQueueReceive(xTemperatureQueue, &newTemp, portMAX_DELAY) == pdPASS) {
+      // Volver a chequear por si N cambió mientras esperábamos en la cola
+      targetN = requestedN;
+      if (targetN != currentN) {
+        resizeBuffer(targetN);
+      }
+
+      // Actualizar buffer circular
       samples[currentIndex] = newTemp;
-
-      // Actualizar el índice teniendo en cuenta el tamaño actual de N
       currentIndex = (currentIndex + 1) % currentN;
-      if(samplesCount < currentN)
+      if (samplesCount < currentN) {
         samplesCount++;
+      }
 
-      // Calcular promedio usando samplesCount en lugar de currentN
-      // esto nos sirve sobre todo cuando samplesCount < currentN
+      // Calcular promedio móvil de las últimas samplesCount muestras
       sum = 0;
-      for(int i = 0; i < samplesCount; i++)
+      for (int i = 0; i < samplesCount; i++) {
         sum += samples[i];
-
-      int average = sum/samplesCount;
+      }
+      average = sum / samplesCount;
 
       // Preparar dato filtrado con timestamp actual
       filteredData.temperature = average;
-      filteredData.time_ms = (xTaskGetTickCount() - startTime) * portTICK_PERIOD_MS;
+      filteredData.time_ms = (long)((xTaskGetTickCount() - startTime) * portTICK_PERIOD_MS);
 
-      // Enviar a display
-      // Si no hay espacio en la cola, la tarea se bloquea
+      // Enviar a la cola del display / alarma
       if (xQueueSend(xFilteredTempQueue, &filteredData, portMAX_DELAY) != pdPASS) {
-        UARTSendError("Fallo al enviar a cola");
+        UARTSendError("Fallo al enviar a cola filtrada");
       }
-
-      // Mostrar resultado
-      // TODO: descomentar para mostrar el filtrado con la cantidad de muestras
-      /*UARTSend("Filtrado (");
-      int_to_string(samplesCount, str);
-      UARTSend(str);
-      UARTSend(" muestras): ");
-      int_to_string(average, str);
-      UARTSend(str);
-      UARTSend("°C\r\n");*/
-    }
-    else
+    } else {
       UARTSendError("Error al recibir de la cola del sensor");
+    }
   }
 }
 

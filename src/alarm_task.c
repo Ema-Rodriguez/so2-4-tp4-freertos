@@ -4,18 +4,26 @@ volatile int requestedAlarmThreshold = 45;
 extern QueueHandle_t xFilteredTempQueue;
 
 static void vAlarmTask(void *pvParameters) {
+  (void)pvParameters;
   TempData_t tempData;
-  char str[10];
+  char str[12];
 
-  for(;;) {
-    // We receive from the filtered queue. Note: if display_task is also reading, we need xQueuePeek or a separate queue.
-    // However, peeking might not consume. Actually, the best is to just peek continuously, or the filter task sends to both.
-    // Let us just use xQueuePeek to read the latest without consuming, if display is consuming it.
-    if(xQueuePeek(xFilteredTempQueue, &tempData, portMAX_DELAY) == pdPASS) {
-      if (tempData.temperature >= requestedAlarmThreshold) {
-        UARTSendError("CRITICAL ALARM: Temperature above threshold!");
+  for (;;) {
+    // Inspecciona el último dato filtrado sin consumirlo (DisplayTask lo consume)
+    if (xQueuePeek(xFilteredTempQueue, &tempData, portMAX_DELAY) == pdPASS) {
+      int threshold = requestedAlarmThreshold;
+      if (tempData.temperature >= threshold) {
+        UARTLock();
+        UARTSendRaw("[ALARM] CRITICAL: Temp=");
+        int_to_string(tempData.temperature, str);
+        UARTSendRaw(str);
+        UARTSendRaw("C >= Threshold=");
+        int_to_string(threshold, str);
+        UARTSendRaw(str);
+        UARTSendRaw("C!\r\n");
+        UARTUnlock();
       }
-      vTaskDelay(pdMS_TO_TICKS(500)); // Check every 500ms
+      vTaskDelay(pdMS_TO_TICKS(500));
     } else {
       vTaskDelay(pdMS_TO_TICKS(100));
     }

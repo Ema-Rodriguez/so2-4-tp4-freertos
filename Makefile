@@ -37,7 +37,7 @@ OBJS=${COMPILER}/main.o	\
     ${COMPILER}/queue.o \
     ${COMPILER}/tasks.o \
     ${COMPILER}/port.o \
-    ${COMPILER}/heap_1.o \
+    ${COMPILER}/heap_4.o \
     ${COMPILER}/osram96x16.o \
     ${COMPILER}/sensor_task.o \
     ${COMPILER}/syscalls.o \

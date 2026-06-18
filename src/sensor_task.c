@@ -2,21 +2,22 @@
 #include "utils.h"
 #include <stdlib.h>
 
-// Función que simula la lectura de un sensor de temperatura
+// Función que simula la lectura de un sensor de temperatura a 10 Hz
 static void vSensorTask(void *pvParameters) {
+  (void)pvParameters;
   TickType_t xLastWakeTime;
   int temperature;
-  char str[3];
 
   xLastWakeTime = xTaskGetTickCount();
 
-  for(;;) {
+  for (;;) {
     temperature = TEMP_MIN + (rand() % (TEMP_MAX - TEMP_MIN + 1));
 
     // Si no hay espacio en la cola, la tarea se bloquea
-    if(xQueueSend(xTemperatureQueue, &temperature, portMAX_DELAY) != pdPASS)
+    if (xQueueSend(xTemperatureQueue, &temperature, portMAX_DELAY) != pdPASS) {
       UARTSendError("Fallo al enviar a cola");
-    
+    }
+
     vTaskDelayUntil(&xLastWakeTime, pdMS_TO_TICKS(SENSOR_PERIOD_MS));
   }
 }
